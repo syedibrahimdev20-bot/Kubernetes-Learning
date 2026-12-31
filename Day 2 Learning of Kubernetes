@@ -1,0 +1,152 @@
+## Day 2 – ReplicaSets and Deployments
+
+### Concepts
+
+#### ReplicaSet
+
+A ReplicaSet keeps a set number of matching Pods running. Without it, a deleted or evicted Pod stays gone, and one Pod is a single point of failure.
+
+#### Deployment
+
+A Deployment manages ReplicaSets and adds rolling updates, rollback and revision history. For stateless apps, create a Deployment and let it create the ReplicaSet.
+
+```mermaid
+flowchart TD
+    D[Deployment: frontend-k8s] --> RS[ReplicaSet]
+    RS --> P1[Pod 1]
+    RS --> P2[Pod 2]
+    RS --> P3[Pod 3]
+```
+
+| | Pod | ReplicaSet | Deployment |
+|---|---|---|---|
+| Runs containers | Directly | Through Pods | Through ReplicaSets |
+| Replaces deleted Pods | No | Yes | Yes (via ReplicaSet) |
+| Rolling update and rollback | No | No | Yes |
+
+#### Labels and selectors
+
+Labels are key-value tags. A selector finds objects by label. In a Deployment, `spec.selector.matchLabels` **must match** `spec.template.metadata.labels`. The selector cannot be changed after creation.
+
+### Demonstrations
+
+#### Imperative
+
+```powershell
+kubectl create deployment frontend-k8s --image=ibrahimdevops02/task-manager-app:v1 --replicas=3 --port=5173
+```
+
+To switch to the YAML version, delete it first (the generated container name differs):
+
+```powershell
+kubectl delete deployment frontend-k8s
+```
+
+#### Declarative
+
+Save as `k8s/deployment.yaml`:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-k8s
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: frontend-k8s
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: frontend-k8s
+    spec:
+      containers:
+        - name: frontend
+          image: ibrahimdevops02/task-manager-app:v1
+          ports:
+            - containerPort: 5173
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 5173
+            initialDelaySeconds: 5
+            periodSeconds: 5
+```
+
+The **readiness probe** stops traffic reaching a Pod until the app answers.
+
+```powershell
+kubectl apply -f k8s/deployment.yaml
+kubectl get deployments,replicasets,pods
+kubectl get pods -l app=frontend-k8s --show-labels   # filter by label
+```
+
+Example output:
+
+```text
+NAME                           READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/frontend-k8s   3/3     3            3           40s
+```
+
+#### Scaling
+
+```powershell
+kubectl scale deployment frontend-k8s --replicas=5
+```
+
+This changes the live object only. Re-applying the YAML restores `replicas: 3`, so update the file for permanent changes.
+
+#### Self-healing
+
+```powershell
+kubectl get pods -l app=frontend-k8s
+kubectl delete pod <pod-name>              # use a real name from the list
+kubectl get pods -l app=frontend-k8s -w    # watch the replacement; Ctrl+C stops
+```
+
+The replacement is a **new Pod** with a new name and usually a new IP.
+
+#### Rolling updates
+
+A change to the Pod template (such as the image) creates a new ReplicaSet, which scales up while the old one scales down. Here `v2` is an example tag. Build and push it before running this.
+
+```powershell
+kubectl set image deployment/frontend-k8s frontend=ibrahimdevops02/task-manager-app:v2
+kubectl annotate deployment/frontend-k8s kubernetes.io/change-cause="Update to v2" --overwrite
+kubectl rollout status deployment/frontend-k8s    # wait for completion
+kubectl rollout history deployment/frontend-k8s   # list revisions
+```
+
+`frontend=` is the container name. The annotation records why the revision exists.
+
+#### Pause, resume and rollback
+
+```powershell
+kubectl rollout pause deployment/frontend-k8s     # hold rollouts while making several changes
+kubectl set env deployment/frontend-k8s LOG_LEVEL=debug
+kubectl rollout resume deployment/frontend-k8s    # apply the changes as one rollout
+
+kubectl rollout undo deployment/frontend-k8s                  # previous revision
+kubectl rollout undo deployment/frontend-k8s --to-revision=1  # specific revision
+```
+
+Resume a paused Deployment before rolling back. After a rollback, fix the YAML in Git so the next `apply` does not reintroduce the bad version.
+
+#### Deployment strategies
+
+| Strategy | How it works | Trade-off |
+|---|---|---|
+| RollingUpdate (default) | Replaces Pods gradually | Both versions run briefly |
+| Recreate | Stops all old Pods, then starts new ones | Causes downtime |
+| Blue-green (pattern) | Runs two environments, then switches traffic | Needs extra capacity |
+| Canary (pattern) | Sends a small share of traffic to the new version | Needs traffic control and monitoring |
+
+Only `RollingUpdate` and `Recreate` are built-in Deployment strategy types. `maxSurge: 1` allows one extra Pod during an update. `maxUnavailable: 0` keeps all desired Pods available.
+
+---
